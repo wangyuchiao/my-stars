@@ -1,0 +1,29 @@
+name: 更新按星清單
+
+on:
+  schedule:
+    - cron: "17 16 * * *"   # 每天台北時間 00:17
+  workflow_dispatch:         # 也可以在 Actions 頁面手動按「Run workflow」立即更新
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 產生清單
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_USER: ${{ github.repository_owner }}
+        run: python scripts/update_stars.py
+      - name: 有變化就 commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          git diff --cached --quiet || (git commit -m "更新按星清單" && git push)
