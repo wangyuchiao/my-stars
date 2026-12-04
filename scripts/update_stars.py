@@ -43,7 +43,89 @@ def cell(text):
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
-def describe(repo):
+CACHE_FILE = os.environ.get("CACHE_FILE", "descriptions_zh.json")
+MODEL = os.environ.get("MODEL", "openai/gpt-4.1-mini")
+BATCH = 25
+
+
+def load_cache():
+    try:
+        with open(CACHE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def source_text(repo):
+    """拿來產生中文簡述的原始資料：作者簡介＋主題＋語言。"""
+    parts = [(repo.get("description") or "").strip()]
+    if repo.get("topics"):
+        parts.append("topics: " + ", ".join(repo["topics"][:8]))
+    if repo.get("language"):
+        parts.append("language: " + repo["language"])
+    return " | ".join(p for p in parts if p)
+
+
+def ask_model(batch):
+    """一次送一批給 GitHub Models，回傳 {full_name: 中文簡述}。"""
+    payload = {
+        "model": MODEL,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": (
+                "你會收到多個 GitHub repo 的名稱與英文資訊。"
+                "請為每個 repo 用繁體中文（台灣用語）寫一句 15 到 40 字的功能簡述，"
+                "說明它是什麼、能做什麼。專有名詞與技術名稱可保留英文。"
+                "資訊不足時依名稱合理推斷，但不要捏造具體數字或功能。"
+                '只回傳 JSON 物件，格式：{"owner/repo": "簡述", ...}'
+            )},
+            {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
+        ],
+    }
+    req = urllib.request.Request(
+        "https://models.github.ai/inference/chat/completions",
+        data=json.dumps(payload).encode(),
+        headers={"Authorization": f"Bearer {TOKEN}",
+                 "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=120) as r:
+        content = json.load(r)["choices"][0]["message"]["content"]
+    return json.loads(content)
+
+
+def translate_all(repos, cache):
+    """只處理快取裡沒有、或作者改過簡介的 repo。"""
+    todo = {}
+    for repo in repos:
+        name, src = repo["full_name"], source_text(repo)
+        hit = cache.get(name)
+        if not hit or hit.get("src") != src:
+            todo[name] = src or "(no description)"
+    if not todo:
+        return
+    if not TOKEN:
+        print("沒有 GH_TOKEN，略過中文簡述")
+        return
+    names = list(todo)
+    for i in range(0, len(names), BATCH):
+        chunk = {n: todo[n] for n in names[i:i + BATCH]}
+        try:
+            result = ask_model(chunk)
+        except Exception as e:  # 失敗就先用英文，下次再試
+            print(f"產生中文簡述失敗：{e}")
+            continue
+        for n, zh in result.items():
+            if n in chunk and isinstance(zh, str) and zh.strip():
+                cache[n] = {"src": chunk[n], "zh": zh.strip()}
+    with open(CACHE_FILE, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False, indent=1, sort_keys=True)
+
+
+def describe(repo, cache):
+    hit = cache.get(repo["full_name"])
+    if hit and hit.get("src") == source_text(repo):
+        return cell(hit["zh"])
     desc = (repo.get("description") or "").strip()
     if desc:
         return cell(desc)
@@ -53,7 +135,7 @@ def describe(repo):
     return "（作者未提供簡介）"
 
 
-def build(items):
+def build(items, cache):
     taipei = timezone(timedelta(hours=8))
     now = datetime.now(taipei).strftime("%Y-%m-%d %H:%M")
     rows = []
@@ -62,7 +144,7 @@ def build(items):
         starred = (it.get("starred_at") or "")[:10]
         rows.append(
             f"| {i} | [{cell(repo['full_name'])}]({repo['html_url']}) "
-            f"| {describe(repo)} | {cell(repo.get('language') or '—')} "
+            f"| {describe(repo, cache)} | {cell(repo.get('language') or '—')} "
             f"| {repo.get('stargazers_count', 0):,} | {starred} |"
         )
     return "\n".join([
@@ -83,7 +165,9 @@ def main():
         sys.exit("請設定 GH_USER")
     items = fetch_stars()
     items.sort(key=lambda x: x.get("starred_at") or "", reverse=True)
-    content = build(items)
+    cache = load_cache()
+    translate_all([it.get("repo", it) for it in items], cache)
+    content = build(items, cache)
     old = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
     # 只有清單內容改變時才寫檔（忽略更新時間那行），避免每天產生空 commit
     strip = lambda s: "\n".join(l for l in s.splitlines() if "最後更新" not in l)
