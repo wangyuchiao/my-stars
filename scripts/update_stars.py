@@ -67,6 +67,15 @@ def source_text(repo):
     return " | ".join(p for p in parts if p)
 
 
+class _KeepPost(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return urllib.request.Request(newurl, data=req.data, method=req.get_method(),
+                                      headers=dict(req.header_items()))
+
+
+_post_opener = urllib.request.build_opener(_KeepPost)
+
+
 def ask_model(batch):
     """一次送一批給 GitHub Models，回傳 {full_name: 中文簡述}。"""
     payload = {
@@ -87,18 +96,24 @@ def ask_model(batch):
     req = urllib.request.Request(
         "https://models.github.ai/inference/chat/completions",
         data=json.dumps(payload).encode(),
+        method="POST",
         headers={"Authorization": f"Bearer {TOKEN}",
-                 "Content-Type": "application/json"},
+                 "Content-Type": "application/json",
+                 "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28",
+                 "User-Agent": "my-stars-updater"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        # 用不會自動轉址的 opener：Python 內建的轉址會把 POST 變成 GET、丟掉內容，
+        # 結果只拿到一個 "OK"。遇到轉址就自己照原樣再 POST 一次。
+        with _post_opener.open(req, timeout=120) as r:
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
     try:
         content = json.loads(raw)["choices"][0]["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError):
-        raise RuntimeError(f"API 回應格式不對：{raw[:500]}")
+        raise RuntimeError(f"API 回應格式不對（status {r.status}, url {r.geturl()}）：{raw[:500]}")
     # 模型有時會用 ```json ... ``` 包起來，或在前後加文字：只取第一個 { 到最後一個 }
     start, end = content.find("{"), content.rfind("}")
     if start == -1 or end <= start:
