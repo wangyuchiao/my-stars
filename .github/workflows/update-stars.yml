@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  models: read   # 用 GitHub Models 產生中文簡述
 
 jobs:
   update:
@@ -25,5 +26,5 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git add README.md
+          git add README.md descriptions_zh.json 2>/dev/null || git add README.md
           git diff --cached --quiet || (git commit -m "更新按星清單" && git push)
