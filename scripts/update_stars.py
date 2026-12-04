@@ -8,6 +8,7 @@
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -89,9 +90,20 @@ def ask_model(batch):
         headers={"Authorization": f"Bearer {TOKEN}",
                  "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=120) as r:
-        content = json.load(r)["choices"][0]["message"]["content"]
-    return json.loads(content)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}")
+    try:
+        content = json.loads(raw)["choices"][0]["message"]["content"] or ""
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise RuntimeError(f"API 回應格式不對：{raw[:500]}")
+    # 模型有時會用 ```json ... ``` 包起來，或在前後加文字：只取第一個 { 到最後一個 }
+    start, end = content.find("{"), content.rfind("}")
+    if start == -1 or end <= start:
+        raise RuntimeError(f"模型沒回 JSON：{content[:500]}")
+    return json.loads(content[start:end + 1])
 
 
 def translate_all(repos, cache):
